@@ -12,6 +12,7 @@ Usage:
 """
 import json
 import os
+import time
 from datetime import datetime
 
 import requests
@@ -21,6 +22,24 @@ load_dotenv()  # reads ALPHA_VANTAGE_API_KEY from a local .env file
 
 BASE_URL = "https://www.alphavantage.co/query"
 DEFAULT_SYMBOLS = ["AAPL", "MSFT", "GOOGL"]
+
+# Alpha Vantage's free tier allows roughly 1 request per second (plus a daily
+# cap). Firing the three symbols back to back trips the per-second limit, and
+# the API answers with HTTP 200 plus a "Note"/"Information" message instead of
+# data. So we pause between symbols and retry rate-limited calls with backoff.
+SECONDS_BETWEEN_CALLS = 2
+MAX_RETRIES = 3
+RETRY_BACKOFF_SECONDS = 15
+
+
+class RateLimitError(ValueError):
+    """Alpha Vantage returned a rate-limit message instead of data."""
+
+
+def _is_rate_limited(data: dict) -> bool:
+    message = (str(data.get("Note", "")) + str(data.get("Information", ""))).lower()
+    hints = ("rate limit", "per second", "per minute", "frequency", "spreading out")
+    return any(hint in message for hint in hints)
 
 
 def fetch_daily_prices(symbol: str, api_key: str) -> dict:
@@ -44,9 +63,32 @@ def fetch_daily_prices(symbol: str, api_key: str) -> dict:
     if "Time Series (Daily)" not in data:
         # Alpha Vantage returns 200 OK even for errors/rate limits,
         # so we have to check the payload shape ourselves.
+        if _is_rate_limited(data):
+            raise RateLimitError(f"Rate limited while fetching {symbol}: {data}")
+        if "Error Message" in data:
+            raise ValueError(f"Alpha Vantage rejected the request for {symbol}: {data['Error Message']}")
         raise ValueError(f"Unexpected response for {symbol}: {data}")
 
     return data
+
+
+def fetch_with_retry(
+    symbol: str,
+    api_key: str,
+    max_retries: int = MAX_RETRIES,
+    backoff_seconds: float = RETRY_BACKOFF_SECONDS,
+    sleep=time.sleep,
+) -> dict:
+    """Fetch one symbol, retrying with linear backoff if Alpha Vantage rate-limits us."""
+    for attempt in range(1, max_retries + 1):
+        try:
+            return fetch_daily_prices(symbol, api_key)
+        except RateLimitError:
+            if attempt == max_retries:
+                raise
+            wait = backoff_seconds * attempt
+            print(f"  rate limited on {symbol} (attempt {attempt}/{max_retries}), retrying in {wait}s...")
+            sleep(wait)
 
 
 def save_raw(symbol: str, data: dict, raw_dir: str = "data/raw") -> str:
@@ -67,9 +109,11 @@ def run(symbols: list[str] | None = None) -> None:
             "  ALPHA_VANTAGE_API_KEY=your_key_here"
         )
 
-    for symbol in symbols or DEFAULT_SYMBOLS:
+    for i, symbol in enumerate(symbols or DEFAULT_SYMBOLS):
+        if i > 0:
+            time.sleep(SECONDS_BETWEEN_CALLS)  # stay under the free-tier per-second limit
         print(f"Fetching {symbol}...")
-        raw = fetch_daily_prices(symbol, api_key)
+        raw = fetch_with_retry(symbol, api_key)
         path = save_raw(symbol, raw)
         print(f"  saved -> {path}")
 
