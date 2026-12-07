@@ -125,7 +125,9 @@ stock-market-data-pipeline/
 │   └── update_readme.py    # publishes latest stats to this README
 ├── tests/
 │   ├── test_clean_data.py
-│   └── test_update_history.py
+│   ├── test_fetch_data.py
+│   ├── test_update_history.py
+│   └── test_yahoo_source.py
 ├── data/
 │   └── history/            # growing price history (committed); raw/processed/DB gitignored
 ├── outputs/               # exported charts
