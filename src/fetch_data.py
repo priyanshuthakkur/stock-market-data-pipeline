@@ -1,8 +1,12 @@
 """
 fetch_data.py
 --------------
-Pulls daily stock price time series from Alpha Vantage's free REST API
-and saves the raw JSON response to disk.
+Pulls daily stock price time series from a free REST API and saves the raw
+JSON response to disk, untouched.
+
+Two sources are supported:
+  * Yahoo Finance's chart endpoint (default): free, no API key or sign-up.
+  * Alpha Vantage: used instead when ALPHA_VANTAGE_API_KEY is set.
 
 This is the "ingestion" stage of the pipeline: fetch_data.py -> clean_data.py
 -> load_db.py -> analyze.py
@@ -18,9 +22,13 @@ from datetime import datetime
 import requests
 from dotenv import load_dotenv
 
-load_dotenv()  # reads ALPHA_VANTAGE_API_KEY from a local .env file
+load_dotenv()  # reads an optional ALPHA_VANTAGE_API_KEY from a local .env file
 
 BASE_URL = "https://www.alphavantage.co/query"
+YAHOO_CHART_URL = "https://query1.finance.yahoo.com/v8/finance/chart/{symbol}"
+YAHOO_RANGE = "6mo"  # roughly the same window as Alpha Vantage's "compact" output
+# Yahoo rejects requests without a browser-style User-Agent.
+YAHOO_HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; stock-market-data-pipeline)"}
 DEFAULT_SYMBOLS = ["AAPL", "MSFT", "GOOGL"]
 
 # Alpha Vantage's free tier allows roughly 1 request per second (plus a daily
@@ -72,6 +80,33 @@ def fetch_daily_prices(symbol: str, api_key: str) -> dict:
     return data
 
 
+def fetch_yahoo_daily(symbol: str) -> dict:
+    """
+    Call Yahoo Finance's chart endpoint for one symbol (daily bars, no API key).
+
+    Raises:
+        RateLimitError: on HTTP 429, so the caller can back off and retry
+        ValueError: if Yahoo returns an error or no price data
+        requests.HTTPError: for any other failed HTTP request
+    """
+    response = requests.get(
+        YAHOO_CHART_URL.format(symbol=symbol),
+        params={"range": YAHOO_RANGE, "interval": "1d"},
+        headers=YAHOO_HEADERS,
+        timeout=10,
+    )
+    if response.status_code == 429:
+        raise RateLimitError(f"Rate limited by Yahoo while fetching {symbol}")
+    response.raise_for_status()
+    data = response.json()
+
+    chart = data.get("chart") or {}
+    results = chart.get("result") or []
+    if chart.get("error") or not results or not results[0].get("timestamp"):
+        raise ValueError(f"No price data from Yahoo for {symbol}: {chart.get('error')}")
+    return data
+
+
 def fetch_with_retry(
     symbol: str,
     api_key: str,
@@ -79,10 +114,15 @@ def fetch_with_retry(
     backoff_seconds: float = RETRY_BACKOFF_SECONDS,
     sleep=time.sleep,
 ) -> dict:
-    """Fetch one symbol, retrying with linear backoff if Alpha Vantage rate-limits us."""
+    """
+    Fetch one symbol, retrying with linear backoff if the source rate-limits us.
+    Uses Alpha Vantage when an API key is given, otherwise Yahoo Finance.
+    """
     for attempt in range(1, max_retries + 1):
         try:
-            return fetch_daily_prices(symbol, api_key)
+            if api_key:
+                return fetch_daily_prices(symbol, api_key)
+            return fetch_yahoo_daily(symbol)
         except RateLimitError:
             if attempt == max_retries:
                 raise
@@ -101,17 +141,12 @@ def save_raw(symbol: str, data: dict, raw_dir: str = "data/raw") -> str:
 
 
 def run(symbols: list[str] | None = None) -> None:
-    api_key = os.getenv("ALPHA_VANTAGE_API_KEY")
-    if not api_key:
-        raise EnvironmentError(
-            "ALPHA_VANTAGE_API_KEY not set. Get a free key at "
-            "https://www.alphavantage.co/support/#api-key and add it to a .env file:\n"
-            "  ALPHA_VANTAGE_API_KEY=your_key_here"
-        )
+    api_key = os.getenv("ALPHA_VANTAGE_API_KEY") or None
+    print(f"Source: {'Alpha Vantage' if api_key else 'Yahoo Finance (no API key needed)'}")
 
     for i, symbol in enumerate(symbols or DEFAULT_SYMBOLS):
         if i > 0:
-            time.sleep(SECONDS_BETWEEN_CALLS)  # stay under the free-tier per-second limit
+            time.sleep(SECONDS_BETWEEN_CALLS)  # stay polite and under free-tier limits
         print(f"Fetching {symbol}...")
         raw = fetch_with_retry(symbol, api_key)
         path = save_raw(symbol, raw)

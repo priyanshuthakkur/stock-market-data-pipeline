@@ -37,13 +37,10 @@ jobs:
 
       - name: Run pipeline
         env:
+          # Optional: with this secret set the pipeline uses Alpha Vantage;
+          # without it, it uses Yahoo Finance, which needs no key.
           ALPHA_VANTAGE_API_KEY: ${{ secrets.ALPHA_VANTAGE_API_KEY }}
-        run: |
-          if [ -z "$ALPHA_VANTAGE_API_KEY" ]; then
-            echo "::error::Repository secret ALPHA_VANTAGE_API_KEY is not set (Settings → Secrets and variables → Actions)."
-            exit 1
-          fi
-          python run_pipeline.py
+        run: python run_pipeline.py
 
       - name: Commit updated data
         run: |
