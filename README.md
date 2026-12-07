@@ -32,7 +32,23 @@ laptop with no cloud account required.
 ![Closing price trend](outputs/closing_prices.png)
 
 <!-- PIPELINE-STATS:START -->
-_Stats appear here after the first automated run._
+_Last automated run: **2026-12-07 15:20 UTC** · 381 rows · 3 symbols · 2026-06-08 to 2026-12-07_
+
+**Latest close**
+
+| symbol | date | close_usd | day_change_pct |
+|---|---|---|---|
+| AAPL | 2026-12-07 | 348.49 | 0.76 |
+| GOOGL | 2026-12-07 | 289.34 | 1.38 |
+| MSFT | 2026-12-07 | 455.95 | 1.32 |
+
+**Daily return statistics (full history)**
+
+| symbol | avg_daily_return_pct | best_day_pct | worst_day_pct |
+|---|---|---|---|
+| AAPL | 0.129 | 5.306 | -7.354 |
+| MSFT | 0.107 | 15.507 | -3.788 |
+| GOOGL | -0.151 | 7.346 | -12.641 |
 <!-- PIPELINE-STATS:END -->
 
 ## Automation (GitHub Actions)
