@@ -1,8 +1,9 @@
 """
 clean_data.py
 -------------
-Transforms raw Alpha Vantage JSON (one file per symbol) into a single,
-clean, analysis-ready pandas DataFrame, and writes it out as CSV.
+Transforms raw price JSON (one file per symbol, from Yahoo Finance or
+Alpha Vantage) into a single, clean, analysis-ready pandas DataFrame, and
+writes it out as CSV.
 
 Usage:
     python src/clean_data.py
@@ -25,8 +26,40 @@ def load_latest_raw(symbol: str, raw_dir: str = RAW_DIR) -> dict:
         return json.load(f)
 
 
+COLUMNS = ["date", "symbol", "open", "high", "low", "close", "volume", "daily_return_pct"]
+
+
+def yahoo_to_dataframe(raw: dict, symbol: str) -> pd.DataFrame:
+    """Flatten Yahoo Finance's chart JSON (parallel arrays) into a tidy DataFrame."""
+    result = raw["chart"]["result"][0]
+    quote = result["indicators"]["quote"][0]
+    exchange_tz = result.get("meta", {}).get("exchangeTimezoneName", "America/New_York")
+
+    df = pd.DataFrame({
+        # Bars are stamped at the market open; convert to the exchange's own
+        # calendar date so a bar never lands on the wrong day.
+        "date": pd.to_datetime(result["timestamp"], unit="s", utc=True)
+                  .tz_convert(exchange_tz).tz_localize(None).normalize(),
+        "open": quote["open"],
+        "high": quote["high"],
+        "low": quote["low"],
+        "close": quote["close"],
+        "volume": quote["volume"],
+    })
+    # Yahoo leaves gaps as nulls (e.g. a halted day); a bar with no close is unusable.
+    df = df.dropna(subset=["close"]).drop_duplicates(subset="date", keep="last")
+    df = df.sort_values("date").reset_index(drop=True)
+    df[["open", "high", "low", "close", "volume"]] = df[["open", "high", "low", "close", "volume"]].astype(float)
+    df["symbol"] = symbol
+    df["daily_return_pct"] = df["close"].pct_change() * 100
+    return df[COLUMNS]
+
+
 def to_dataframe(raw: dict, symbol: str) -> pd.DataFrame:
-    """Flatten Alpha Vantage's nested JSON into a tidy DataFrame."""
+    """Flatten a raw API response (Yahoo Finance or Alpha Vantage) into a tidy DataFrame."""
+    if "chart" in raw:
+        return yahoo_to_dataframe(raw, symbol)
+
     series = raw["Time Series (Daily)"]
     df = pd.DataFrame.from_dict(series, orient="index")
 
@@ -40,7 +73,7 @@ def to_dataframe(raw: dict, symbol: str) -> pd.DataFrame:
     df["daily_return_pct"] = df["close"].pct_change() * 100
 
     df = df.reset_index().rename(columns={"index": "date"})
-    return df[["date", "symbol", "open", "high", "low", "close", "volume", "daily_return_pct"]]
+    return df[COLUMNS]
 
 
 def clean_all(symbols: list[str]) -> pd.DataFrame:
